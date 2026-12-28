@@ -16,15 +16,25 @@ import (
 // is appended if there is room, else the least needed pane is evicted (§5b.1).
 // It reports whether the pane ended up on the wall: false with a nil error is
 // the normal "wall full, nothing evictable" refusal.
-func (w *Wall) Show(pane string) (bool, error) { return w.show(pane, true, !w.KeepFocus) }
+func (w *Wall) Show(pane string) (bool, error) {
+	return w.show(pane, true, !w.KeepFocus, EvictCandidate)
+}
 
 // Place is Show without the target slot: append if there is room, else evict
 // by class. `fleet team show` uses it, so members fill the wall instead of
 // replacing each other in the ▶ slot.
-func (w *Wall) Place(pane string) (bool, error) { return w.show(pane, false, !w.KeepFocus) }
+func (w *Wall) Place(pane string) (bool, error) {
+	return w.show(pane, false, !w.KeepFocus, EvictCandidate)
+}
 
-// show is Show/Place; selectPane=false leaves keyboard focus where it is.
-func (w *Wall) show(pane string, useTarget, selectPane bool) (bool, error) {
+// Put is Place for the admiral's fleet_wall show (ADR-31): on a full wall the
+// least recently used pane goes, idle or not, so agents shown one after
+// another don't evict each other. It never selects the pane it shows.
+func (w *Wall) Put(pane string) (bool, error) { return w.show(pane, false, false, evictOldest) }
+
+// show is Show/Place/Put; selectPane=false leaves keyboard focus where it is,
+// and evict picks the pane that leaves a full wall.
+func (w *Wall) show(pane string, useTarget, selectPane bool, evict func([]tmux.PaneInfo) (string, bool)) (bool, error) {
 	log := logx.For("wall")
 	s, err := w.Read()
 	if err != nil {
@@ -45,7 +55,7 @@ func (w *Wall) show(pane string, useTarget, selectPane bool) (bool, error) {
 	}
 	slots := s.Slots()
 	for len(s.Wall) >= slots {
-		id, ok := EvictCandidate(s.Wall)
+		id, ok := evict(s.Wall)
 		if !ok {
 			// Everything on the wall needs me: leave it alone and say so.
 			msg := FullMsg

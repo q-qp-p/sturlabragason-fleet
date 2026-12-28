@@ -53,3 +53,18 @@ func EvictCandidate(ps []tmux.PaneInfo) (string, bool) {
 	}
 	return c[0].ID, true
 }
+
+// evictOldest is EvictCandidate without the idle-before-working order: the
+// least recently used pane that is not protected.
+func evictOldest(ps []tmux.PaneInfo) (string, bool) {
+	var old *tmux.PaneInfo
+	for i, p := range ps {
+		if evictClass(p) > classAttention && (old == nil || p.Used < old.Used) {
+			old = &ps[i]
+		}
+	}
+	if old == nil {
+		return "", false
+	}
+	return old.ID, true
+}

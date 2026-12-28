@@ -155,18 +155,16 @@ func (s *Server) parkCall(a args) (string, error) {
 func (s *Server) wallCall(a args) (string, error) {
 	switch a.Action {
 	case "preset":
-		return "wall preset " + a.Preset, s.W.SetPreset(a.Preset)
-	case "show", "hide":
+		if err := s.W.SetPreset(a.Preset); err != nil {
+			return "", err
+		}
+		return "wall preset " + a.Preset + "; " + wallNow(s.W.OnWall()), nil
+	case "show":
+		return s.wallShow(a.Name)
+	case "hide":
 		p, err := s.F.Pane(a.Name)
 		if err != nil {
 			return "", err
-		}
-		if a.Action == "show" {
-			ok, err := s.W.Show(p)
-			if err != nil || !ok {
-				return wall.FullMsg, err
-			}
-			return a.Name + " on wall", nil
 		}
 		return a.Name + " off wall", s.W.Hide(p)
 	case "hide_all":

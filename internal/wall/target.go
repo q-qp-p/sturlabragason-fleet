@@ -121,7 +121,7 @@ func (w *Wall) Next(dir int) (name string, ok bool, err error) {
 			}
 		}
 	}
-	ok, err = w.show(pick.ID, true, false)
+	ok, err = w.show(pick.ID, true, false, EvictCandidate)
 	return pick.Agent, ok, err
 }
 

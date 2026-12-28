@@ -172,6 +172,30 @@ func TestPlaceIgnoresTheTarget(t *testing.T) {
 	}
 }
 
+// The admiral's shows on a full wall of working agents all stay, although the
+// agents it shows are idle, and the keyboard focus doesn't move (#88).
+func TestPutKeepsWhatWasJustPut(t *testing.T) {
+	c, w, agents := setupWall(t, 8)
+	fillWall(t, w, agents)
+	for _, p := range agents[:4] {
+		c.SetPaneOption(p, "@fleet_status", "working")
+	}
+	c.SetPaneOption(agents[0], "@fleet_status", "waiting") // protected, though the oldest
+	c.Run("select-pane", "-t", "f:main.0")
+	focus, _ := c.Run("display-message", "-p", "-t", "f:main", "#{pane_id}")
+	for _, p := range agents[5:] {
+		if ok, err := w.Put(p); err != nil || !ok {
+			t.Fatalf("put %s: %v %v", p, ok, err)
+		}
+	}
+	if on := w.OnWall(); len(on) != 4 || !on["a0"] || !on["a5"] || !on["a6"] || !on["a7"] {
+		t.Errorf("on wall: %v, want a0 a5 a6 a7", on)
+	}
+	if got, _ := c.Run("display-message", "-p", "-t", "f:main", "#{pane_id}"); got != focus {
+		t.Errorf("focus moved from %s to %s", focus, got)
+	}
+}
+
 // An explicit card click beats class-1 protection: a waiting target is still
 // replaced.
 func TestShowReplacesAWaitingTarget(t *testing.T) {

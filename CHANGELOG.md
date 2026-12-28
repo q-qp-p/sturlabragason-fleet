@@ -6,6 +6,9 @@ To add an entry: one line under today's `## YYYY-MM-DD` heading (add the heading
 
 The release notes are built from these lines (`scripts/release-notes.sh`), grouped by the commit type: `feat` is New, `fix` is Fixed, `test`/`ci`/`chore` is Internal. One change per line. Start the line with `**Changed default:**` when an existing setup behaves differently after the upgrade, and say how to keep the old behaviour; start it with `Contributors:` when only people working on fleet itself notice. Name only built-in profiles (`claude`, `copilot`, ...), never your own, and explain units and measurements a reader cannot check.
 
+## 2026-12-28
+- Asking the admiral to show several agents keeps all of them on the wall: `fleet_wall` show fills free slots, then replaces the least recently used agent, instead of each show replacing the one before. The reply names the replaced agent and lists what is on the wall, also after a preset. (#88, ADR-31)
+
 ## 2026-12-25
 - `fleet wait --admiral NAME` run inside an agent pane (or with `--as`) now says it works only outside an agent pane, instead of ignoring the flag and waiting on the agent's own mailbox.
 - The hook check before a `git push` (ADR-257) also lists the receiving repo's hooks when the command redirects output, as in `git push 2>&1 | tail`.
