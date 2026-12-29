@@ -5,6 +5,9 @@ package spend
 
 import (
 	"fmt"
+	"math"
+	"strconv"
+	"strings"
 	"time"
 )
 
@@ -151,4 +154,36 @@ func Tokens(n int64) string {
 		return fmt.Sprintf("%.1fk", float64(n)/1e3)
 	}
 	return fmt.Sprintf("%d", n)
+}
+
+// ParseTokens parses a human token count such as "500k", "2M", "1.5M",
+// "200000", or "0". Empty string returns 0.
+func ParseTokens(s string) (int64, error) {
+	raw := strings.TrimSpace(s)
+	if raw == "" {
+		return 0, nil
+	}
+	v := strings.ToLower(raw)
+	v = strings.TrimSpace(strings.TrimSuffix(strings.TrimSuffix(v, "tokens"), "tok"))
+	if v == "" {
+		return 0, fmt.Errorf("token count %q: want a number >= 0 (e.g. 500k, 2M)", raw)
+	}
+	mult := 1.0
+	switch v[len(v)-1] {
+	case 'k':
+		mult, v = 1e3, strings.TrimSpace(v[:len(v)-1])
+	case 'm':
+		mult, v = 1e6, strings.TrimSpace(v[:len(v)-1])
+	case 'g', 'b':
+		mult, v = 1e9, strings.TrimSpace(v[:len(v)-1])
+	}
+	n, err := strconv.ParseFloat(v, 64)
+	if err != nil || math.IsNaN(n) || math.IsInf(n, 0) || n < 0 {
+		return 0, fmt.Errorf("token count %q: want a number >= 0 (e.g. 500k, 2M)", raw)
+	}
+	out := n * mult
+	if out > float64(math.MaxInt64/2) {
+		return 0, fmt.Errorf("token count %q: too large", raw)
+	}
+	return int64(math.Round(out)), nil
 }

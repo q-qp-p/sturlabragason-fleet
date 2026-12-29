@@ -265,7 +265,7 @@ func (f *Fleet) wake(name string, force bool, prompt string) (*board.Agent, erro
 	if low, free, m := f.LowMemory(); low && !force {
 		return nil, fmt.Errorf("not waking %s: %s; park something else, or force it (fleet wake %s --force, fleet_park force=true)", name, LowMemoryNote(free, m), name)
 	}
-	if why, held := f.AccountHeld(old.Profile); held && !force {
+	if why, held := f.AccountHeldFor(old.Profile, old.TokenBudget); held && !force {
 		return nil, fmt.Errorf("not waking %s: %s; force it (fleet wake %s --force, fleet_park force=true) to use the account anyway", name, why, name)
 	}
 	// Claim it under the board lock, so two wakes (the CLI and the
@@ -344,7 +344,7 @@ func (f *Fleet) wake(name string, force bool, prompt string) (*board.Agent, erro
 			tools.Launch{Resume: true, Mode: f.modeFor(name, old.Profile, p, startMode(old.Mode, wpr.Mode, p)), Extra: modelExtra(p, model, wpr.ExtraArgs), Context: ctx, ReadOnly: ro})
 	}
 	a, err := f.start(name, old.Profile, p, old.Dir, old.Goal, "", old.SessionID, argv, true,
-		startExtra{Base: old.Baseline, Worktree: old.Worktree, NoWorktree: old.NoWorktree, Card: old.Card, Effort: old.Effort, Model: model, Mode: old.Mode, Role: role, Driver: old.Driver, Config: old.Config, RecycleTold: old.RecycleTold})
+		startExtra{Base: old.Baseline, Worktree: old.Worktree, NoWorktree: old.NoWorktree, Card: old.Card, Effort: old.Effort, Model: model, Mode: old.Mode, TokenBudget: old.TokenBudget, Role: role, Driver: old.Driver, Config: old.Config, RecycleTold: old.RecycleTold})
 	if err != nil {
 		fail()
 		return nil, err

@@ -104,6 +104,10 @@ type Agent struct {
 	// Mode is the starting mode the spawn named ("autopilot"), which wake
 	// reuses; "" = config.toml's, else the profile's default_mode.
 	Mode string `json:"mode,omitempty"`
+	// TokenBudget is the agent's token budget (ADR-363): total billed tokens
+	// allocated to this agent for account-level budget tracking. 0 = unset
+	// (capacity gate falls back to the account/effort default when needed).
+	TokenBudget int64 `json:"token_budget,omitempty"`
 	// Interactive marks an agent the user talks to directly: it is never
 	// auto-closed, and fleet_send refuses to type while the user has its
 	// pane open (ADR-61).

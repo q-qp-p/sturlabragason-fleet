@@ -1,10 +1,11 @@
-// Package capacity is fleet's one admission gate per tool account (ADR-218):
-// spawn, the queue, wake and route steering all ask it whether an account
-// may take another agent, so part of every account stays free for the
+// Package capacity is fleet's one admission gate per tool account (ADR-218,
+// ADR-363): spawn, the queue, wake and route steering all ask it whether an
+// account may take another agent, so part of every account stays free for the
 // user's own sessions. An account is held while its usage limit is hit
-// (a circuit breaker opened by the tool's own reset time), while it has
-// [account] max_agents open (a bulkhead), while its measured use is in the
-// reserve, or while its login is dead (ADR-353).
+// (a circuit breaker opened by the tool's own reset time), while its measured
+// 5-hour use is in the reserve, while its active agents' remaining token
+// budgets fill [account] token_budget, or while its login is dead (ADR-353).
+// Idle agents consume 0 tokens and never block new spawns (ADR-363).
 package capacity
 
 import (
@@ -19,9 +20,32 @@ import (
 
 	"github.com/sturlabragason/fleet/internal/board"
 	"github.com/sturlabragason/fleet/internal/prefs"
+	"github.com/sturlabragason/fleet/internal/spend"
 	"github.com/sturlabragason/fleet/internal/status"
 	"github.com/sturlabragason/fleet/internal/tools"
 )
+
+// StartTimeout is how long a just-started "unknown" agent counts as active
+// before its screen is classified, matching fleet's queue busy window.
+const StartTimeout = 2 * time.Minute
+
+// Active reports whether an agent is actively consuming tokens and holding a
+// token-budget reservation at now (ADR-363). Idle, waiting, error, limited,
+// queued, parked, lost and gone agents consume 0 tokens and never block
+// admission.
+func Active(a *board.Agent, now time.Time) bool {
+	switch status.Status(a.Status) {
+	case status.Working, status.Starting, status.Stuck:
+		return true
+	case status.Unknown:
+		since := a.StatusSince
+		if since.IsZero() {
+			since = a.Created
+		}
+		return now.Sub(since) < StartTimeout
+	}
+	return false
+}
 
 // ResumeGrace is how long after a reset fleet waits for the tool to resume
 // by itself before it sends a continue. PROPOSED by us.
@@ -109,13 +133,26 @@ type Gate struct {
 	limited  map[string]time.Time
 	out      map[string]bool // profiles whose login is dead: a login belongs to a config dir, not to the account
 	usage    map[string]Reading
-	open     map[string]int
+	active   map[string]int
+	reserved map[string]int64
+	spent    map[string]int64
+	spendFn  func(*board.Agent) int64
 }
 
 // New is the gate for now from the [account] config, the tool profiles and
 // the shared state file.
 func New(now time.Time, cfg map[string]prefs.Account, profiles map[string]tools.Profile, st State) *Gate {
-	g := &Gate{now: now, cfg: cfg, profiles: profiles, limited: map[string]time.Time{}, out: map[string]bool{}, usage: st.Usage, open: map[string]int{}}
+	g := &Gate{
+		now:      now,
+		cfg:      cfg,
+		profiles: profiles,
+		limited:  map[string]time.Time{},
+		out:      map[string]bool{},
+		usage:    st.Usage,
+		active:   map[string]int{},
+		reserved: map[string]int64{},
+		spent:    map[string]int64{},
+	}
 	for acct, e := range st.Limited {
 		if e.Until.After(now) {
 			g.limited[acct] = e.Until
@@ -123,6 +160,10 @@ func New(now time.Time, cfg map[string]prefs.Account, profiles map[string]tools.
 	}
 	return g
 }
+
+// SetSpend attaches a per-agent live token spend reader used by Count to
+// compute remaining token-budget reservations and account spend totals.
+func (g *Gate) SetSpend(fn func(*board.Agent) int64) { g.spendFn = fn }
 
 // LoggedOut marks a profile whose login is dead: it is held until a gate is
 // built without the mark (ADR-353).
@@ -135,26 +176,49 @@ func (g *Gate) Account(profile string) string { return Of(profile, g.profiles[pr
 // counted: an account is configured, limited or logged out.
 func (g *Gate) Active() bool { return len(g.cfg)+len(g.limited)+len(g.out) > 0 }
 
-// Count reads the board: open agents per account (queued, parked and gone
-// ones have no process), and limits the agents report.
+// Count reads the board: active agents and their remaining token-budget
+// reservations per account (idle agents reserve 0 and never block spawns),
+// live token spend across open agents, and limits the agents report.
 func (g *Gate) Count(as map[string]*board.Agent) {
-	clear(g.open)
+	clear(g.active)
+	clear(g.reserved)
+	clear(g.spent)
 	for _, a := range as {
 		acct := g.Account(a.Profile)
-		switch status.Status(a.Status) {
-		case status.Queued, status.Parked, status.Lost, status.Gone:
-		default:
-			g.open[acct]++
-		}
 		if a.LimitUntil.After(g.now) && a.LimitUntil.After(g.limited[acct]) {
 			g.limited[acct] = a.LimitUntil
+		}
+		switch status.Status(a.Status) {
+		case status.Queued, status.Parked, status.Lost, status.Gone:
+			continue
+		}
+		var used int64
+		if g.spendFn != nil {
+			used = max(int64(0), g.spendFn(a))
+		}
+		g.spent[acct] += used
+		if Active(a, g.now) {
+			g.active[acct]++
+			budget := a.TokenBudget
+			if budget <= 0 {
+				budget = g.cfg[acct].DefaultAgentBudget(a.Effort)
+			}
+			if rem := budget - used; rem > 0 {
+				g.reserved[acct] += rem
+			}
 		}
 	}
 }
 
 // Held reports whether a profile's account must not take another agent now,
 // and why, as one line.
-func (g *Gate) Held(profile string) (string, bool) {
+func (g *Gate) Held(profile string) (string, bool) { return g.HeldFor(profile, 0) }
+
+// HeldFor reports whether a profile's account must not take an incoming agent
+// with token budget incoming now, and why, as one line (ADR-363). When no
+// agent is active on the account (reserved == 0), token budget never deadlocks
+// a single spawn even if incoming exceeds the account's token_budget.
+func (g *Gate) HeldFor(profile string, incoming int64) (string, bool) {
 	acct := g.Account(profile)
 	if g.out[profile] {
 		return "account " + acct + ": logged out, needs /login", true
@@ -163,11 +227,19 @@ func (g *Gate) Held(profile string) (string, bool) {
 		return fmt.Sprintf("account %s: limited until %s", acct, u.Format("15:04")), true
 	}
 	c := g.cfg[acct]
-	if c.MaxAgents > 0 && g.open[acct] >= c.MaxAgents {
-		return fmt.Sprintf("account %s: %d/%d agents (max_agents)", acct, g.open[acct], c.MaxAgents), true
-	}
 	if r, ok := g.reading(acct); ok && c.Reserve > 0 && r.Used >= 100-c.Reserve {
 		return fmt.Sprintf("account %s: %.0f%% of 5h used, reserve %.0f%%", acct, r.Used, c.Reserve), true
+	}
+	if c.TokenBudget > 0 {
+		res := g.reserved[acct]
+		if res >= c.TokenBudget {
+			return fmt.Sprintf("account %s: %s/%s tok budget reserved (%d active)", acct, spend.Tokens(res), spend.Tokens(c.TokenBudget), g.active[acct]), true
+		}
+		if incoming > 0 && res > 0 && res+incoming > c.TokenBudget {
+			return fmt.Sprintf("account %s: %s+%s/%s tok budget (%d active)", acct, spend.Tokens(res), spend.Tokens(incoming), spend.Tokens(c.TokenBudget), g.active[acct]), true
+		}
+	} else if c.MaxAgents > 0 && g.active[acct] >= c.MaxAgents {
+		return fmt.Sprintf("account %s: %d/%d active (max_agents deprecated)", acct, g.active[acct], c.MaxAgents), true
 	}
 	return "", false
 }
@@ -180,14 +252,27 @@ func (g *Gate) reading(acct string) (Reading, bool) {
 	return r, true
 }
 
-// Headroom is one account's state as a line: "account X: 1/2 agents, 40% of
-// 5h used (reserve 25%), limited until 23:30".
+// Headroom is one account's state as a line: "account X: 1 active (2.0M/10M
+// tok budget, 1.2M spent), 40% of 5h used (reserve 25%), limited until 23:30".
 func (g *Gate) Headroom(acct string) string {
 	c := g.cfg[acct]
-	parts := []string{fmt.Sprintf("%d agents", g.open[acct])}
-	if c.MaxAgents > 0 {
-		parts[0] = fmt.Sprintf("%d/%d agents", g.open[acct], c.MaxAgents)
+	head := fmt.Sprintf("%d active", g.active[acct])
+	if c.TokenBudget > 0 {
+		b := fmt.Sprintf("%s/%s tok budget", spend.Tokens(g.reserved[acct]), spend.Tokens(c.TokenBudget))
+		if g.spent[acct] > 0 {
+			b += ", " + spend.Tokens(g.spent[acct]) + " spent"
+		}
+		head += " (" + b + ")"
+	} else if c.MaxAgents > 0 {
+		b := "max_agents deprecated"
+		if g.spent[acct] > 0 {
+			b = spend.Tokens(g.spent[acct]) + " spent, " + b
+		}
+		head = fmt.Sprintf("%d/%d active (%s)", g.active[acct], c.MaxAgents, b)
+	} else if g.spent[acct] > 0 {
+		head += fmt.Sprintf(" (%s spent)", spend.Tokens(g.spent[acct]))
 	}
+	parts := []string{head}
 	if r, ok := g.reading(acct); ok {
 		parts = append(parts, fmt.Sprintf("%.0f%% of 5h used (reserve %.0f%%)", r.Used, c.Reserve))
 	} else if c.Reserve > 0 && c.UsageBar != "" {

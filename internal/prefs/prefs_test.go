@@ -146,6 +146,57 @@ func TestEnvMergesAndMaxWorking(t *testing.T) {
 	}
 }
 
+func TestAccountTokenBudget(t *testing.T) {
+	write(t, `
+[account.claude-sb]
+token_budget = "10M"
+agent_budget = "2M"
+reserve = 25
+
+[account.legacy]
+max_agents = 3
+
+[account.numeric]
+token_budget = 6000000
+agent_budget = 1500000
+`)
+	p, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	accts := p.Accounts()
+	sb := accts["claude-sb"]
+	if sb.TokenBudget != 10_000_000 || sb.AgentBudget != 2_000_000 || !sb.HasBudget() {
+		t.Errorf("claude-sb = %+v", sb)
+	}
+	if got := sb.DefaultAgentBudget(""); got != 2_000_000 {
+		t.Errorf("account agent_budget override = %d, want 2M", got)
+	}
+	leg := accts["legacy"]
+	if leg.MaxAgents != 3 || leg.HasBudget() {
+		t.Errorf("legacy = %+v", leg)
+	}
+	if got := leg.DefaultAgentBudget("light"); got != DefaultLightBudget {
+		t.Errorf("light budget = %d, want %d", got, DefaultLightBudget)
+	}
+	if got := leg.DefaultAgentBudget("pro"); got != DefaultProBudget {
+		t.Errorf("pro budget = %d, want %d", got, DefaultProBudget)
+	}
+	num := accts["numeric"]
+	if num.TokenBudget != 6_000_000 || num.AgentBudget != 1_500_000 {
+		t.Errorf("numeric = %+v", num)
+	}
+
+	write(t, "[account.bad]\ntoken_budget = \"not-a-budget\"\n")
+	if _, err := Load(); err == nil {
+		t.Error("invalid token_budget accepted")
+	}
+	write(t, "[account.neg]\ntoken_budget = -100\n")
+	if _, err := Load(); err == nil {
+		t.Error("negative token_budget accepted")
+	}
+}
+
 func TestPlaybookPref(t *testing.T) {
 	if !Neutral().Playbook {
 		t.Fatal("playbook should default to on")

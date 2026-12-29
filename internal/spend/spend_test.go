@@ -134,6 +134,32 @@ func TestAddAndFormat(t *testing.T) {
 	}
 }
 
+func TestParseTokens(t *testing.T) {
+	tests := []struct {
+		in      string
+		want    int64
+		wantErr bool
+	}{
+		{"", 0, false},
+		{"0", 0, false},
+		{"500k", 500_000, false},
+		{"2M", 2_000_000, false},
+		{"1.5m", 1_500_000, false},
+		{"1G", 1_000_000_000, false},
+		{"200000", 200_000, false},
+		{"2M tok", 2_000_000, false},
+		{"-1M", 0, true},
+		{"abc", 0, true},
+		{"2X", 0, true},
+	}
+	for _, tc := range tests {
+		got, err := ParseTokens(tc.in)
+		if (err != nil) != tc.wantErr || got != tc.want {
+			t.Errorf("ParseTokens(%q) = %d, %v; want %d, err=%v", tc.in, got, err, tc.want, tc.wantErr)
+		}
+	}
+}
+
 func TestSourceByProfile(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("FLEET_CONFIG", filepath.Join(home, "nonexistent.toml"))

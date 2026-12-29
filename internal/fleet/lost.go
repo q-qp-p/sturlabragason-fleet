@@ -88,7 +88,7 @@ func (f *Fleet) resumeLost(as []*board.Agent, now time.Time) {
 	}
 	var next *board.Agent
 	for _, a := range q {
-		if _, held := f.AccountHeld(a.Profile); !held {
+		if _, held := f.AccountHeldFor(a.Profile, a.TokenBudget); !held {
 			next = a
 			break
 		}

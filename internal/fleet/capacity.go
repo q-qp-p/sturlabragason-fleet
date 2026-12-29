@@ -35,6 +35,8 @@ const usageEvery = 5 * time.Minute
 const limitLines = 12
 
 // capacityGate is the account gate for now, without the board counted.
+// Live spend is snapshotted here (outside the board lock) so Count never
+// touches session files while holding board.lock.
 func (f *Fleet) capacityGate(now time.Time) *capacity.Gate {
 	g := capacity.New(now, f.livePrefs().Accounts(), f.Profiles, capacity.Load(f.Home))
 	for name, p := range f.Profiles {
@@ -43,7 +45,46 @@ func (f *Fleet) capacityGate(now time.Time) *capacity.Gate {
 			g.LoggedOut(name)
 		}
 	}
+	g.SetSpend(f.spendSnapshot())
 	return g
+}
+
+// spendSnapshot reads each open agent's total token spend outside the board
+// lock and returns a fast lookup for capacity.Gate.Count.
+func (f *Fleet) spendSnapshot() func(*board.Agent) int64 {
+	if f.Store == nil {
+		return nil
+	}
+	as := f.Store.Load().Agents
+	if len(as) == 0 {
+		return nil
+	}
+	m := make(map[string]int64, len(as))
+	for _, a := range as {
+		switch status.Status(a.Status) {
+		case status.Queued, status.Parked, status.Lost, status.Gone:
+			continue
+		}
+		if s, ok := f.SpendOf(a); ok {
+			m[a.Name] = s.Total()
+		}
+	}
+	return func(a *board.Agent) int64 { return m[a.Name] }
+}
+
+// resolveTokenBudget resolves an agent's token budget (ADR-363): explicit
+// override wins, else the account's default (agent_budget or effort default)
+// when the account has a token budget configured, else 0.
+func (f *Fleet) resolveTokenBudget(profile, effort string, explicit int64) int64 {
+	if explicit > 0 {
+		return explicit
+	}
+	cfg := f.livePrefs().Accounts()
+	acct := capacity.Of(profile, f.Profiles[profile], cfg)
+	if c, ok := cfg[acct]; ok && c.HasBudget() {
+		return c.DefaultAgentBudget(effort)
+	}
+	return 0
 }
 
 // gateNow is capacityGate with the current board counted.
@@ -59,6 +100,12 @@ func (f *Fleet) AccountLines() []string { return f.gateNow().Lines() }
 
 // AccountHeld reports whether a profile's account takes no agent now, and why.
 func (f *Fleet) AccountHeld(profile string) (string, bool) { return f.gateNow().Held(profile) }
+
+// AccountHeldFor reports whether a profile's account takes no agent with
+// token budget incoming now, and why.
+func (f *Fleet) AccountHeldFor(profile string, incoming int64) (string, bool) {
+	return f.gateNow().HeldFor(profile, incoming)
+}
 
 // AccountNote is the headroom of a profile's account for a spawn reply,
 // "" when the account is neither configured nor limited.
@@ -77,8 +124,15 @@ func (f *Fleet) AccountNote(profile string) string {
 // admits, else the first fallback whose account does. note says what
 // happened, "" when nothing did.
 func (f *Fleet) SteerProfile(profile string, fallback []string) (string, string) {
+	return f.SteerProfileFor(profile, fallback, "", 0)
+}
+
+// SteerProfileFor is SteerProfile for an incoming spawn with effort and
+// optional explicit token budget, resolving each candidate profile's incoming
+// budget the same way SpawnWith does so steering and admission agree.
+func (f *Fleet) SteerProfileFor(profile string, fallback []string, effort string, explicit int64) (string, string) {
 	g := f.gateNow()
-	why, held := g.Held(profile)
+	why, held := g.HeldFor(profile, f.resolveTokenBudget(profile, effort, explicit))
 	if !held {
 		return profile, ""
 	}
@@ -86,7 +140,7 @@ func (f *Fleet) SteerProfile(profile string, fallback []string) (string, string)
 		if _, ok := f.Profiles[p]; !ok || p == profile {
 			continue
 		}
-		if _, h := g.Held(p); !h {
+		if _, h := g.HeldFor(p, f.resolveTokenBudget(p, effort, explicit)); !h {
 			return p, fmt.Sprintf(" — steered from %s to %s: %s", profile, p, why)
 		}
 	}

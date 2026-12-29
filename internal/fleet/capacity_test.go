@@ -37,14 +37,14 @@ func accountFleet(t *testing.T) *Fleet {
 }
 
 // A full account queues its spawns with the reason, another account still
-// starts at once, and the drain skips the held account's queue (ADR-218).
+// starts at once, and the drain skips the held account's queue (ADR-218, ADR-363).
 func TestAccountGateQueues(t *testing.T) {
 	f := accountFleet(t)
 	if a, err := f.Spawn("a1", "cat1", "", ""); err != nil || a.Status == "queued" {
 		t.Fatalf("a1: %v %+v", err, a)
 	}
 	a2, err := f.Spawn("a2", "cat1", "", "")
-	if err != nil || a2.Status != "queued" || a2.LastLine != "account acct-a: 1/1 agents (max_agents)" {
+	if err != nil || a2.Status != "queued" || !strings.Contains(a2.LastLine, "account acct-a: 1/1 active (max_agents deprecated)") {
 		t.Fatalf("a2 not held for its account: %v %+v", err, a2)
 	}
 	if b, err := f.Spawn("b1", "cat2", "", ""); err != nil || b.Status == "queued" {
@@ -53,7 +53,7 @@ func TestAccountGateQueues(t *testing.T) {
 	if _, held := f.AccountHeld("cat2"); held {
 		t.Error("acct-b held")
 	}
-	if p, note := f.SteerProfile("cat1", []string{"nope", "cat2"}); p != "cat2" || !strings.Contains(note, "steered from cat1 to cat2: account acct-a: 1/1") {
+	if p, note := f.SteerProfile("cat1", []string{"nope", "cat2"}); p != "cat2" || !strings.Contains(note, "steered from cat1 to cat2: account acct-a: 1/1 active") {
 		t.Errorf("steer: %q %q", p, note)
 	}
 	if p, note := f.SteerProfile("cat2", []string{"cat1"}); p != "cat2" || note != "" {
@@ -69,6 +69,54 @@ func TestAccountGateQueues(t *testing.T) {
 	})
 	if got == nil || got.Name != "q" {
 		t.Fatalf("claimed %+v, want q", got)
+	}
+}
+
+// Idle agents consume 0 tokens and must never block queued spawns, even when
+// the account uses a legacy max_agents cap or a token_budget (ADR-363).
+func TestIdleAgentsNeverBlockQueuedSpawns(t *testing.T) {
+	f := accountFleet(t)
+	now := time.Now()
+	f.Store.Update(func(b *board.Board) error {
+		b.Agents["i1"] = &board.Agent{Name: "i1", Profile: "cat1", Status: "idle", TokenBudget: 2_000_000, Created: now}
+		b.Agents["i2"] = &board.Agent{Name: "i2", Profile: "cat1", Status: "idle", TokenBudget: 2_000_000, Created: now}
+		b.Agents["i3"] = &board.Agent{Name: "i3", Profile: "cat1", Status: "waiting", TokenBudget: 2_000_000, Created: now}
+		return nil
+	})
+	if a, err := f.Spawn("fresh", "cat1", "", ""); err != nil || a.Status == "queued" {
+		t.Fatalf("fresh blocked by idle panes: %v %+v", err, a)
+	}
+}
+
+// SteerProfileFor resolves the incoming effort/account token budget the same
+// way SpawnWith does, so fallback triggers when active+incoming exceeds the
+// primary account's token_budget even when no explicit token_budget was passed.
+func TestSteerProfileForTokenBudget(t *testing.T) {
+	home := t.TempDir()
+	tc := &tmux.Client{Socket: fmt.Sprintf("fleet-test-%d", rand.Int63()), Config: "/dev/null"}
+	t.Cleanup(func() { tc.KillServer() })
+	prof := "[%s]\ncommand = \"sh\"\nargs = [\"-c\", \"cat\"]\npatterns = \"fake\"\nenv = { CAT_CONFIG_DIR = \"/x/.%s\" }\n"
+	os.WriteFile(filepath.Join(home, "tools.toml"), []byte(fmt.Sprintf(prof, "cat1", "acct-a")+fmt.Sprintf(prof, "cat2", "acct-b")), 0o644)
+	cfg := filepath.Join(home, "config.toml")
+	os.WriteFile(cfg, []byte("[defaults]\nmax_working = 0\n\n[account.acct-a]\ntoken_budget = \"6M\"\n"), 0o644)
+	t.Setenv("FLEET_CONFIG", cfg)
+	f, err := New(tc, home, "/nonexistent")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.FreeMem = func() (uint64, error) { return 64 << 30, nil }
+	now := time.Now()
+	f.Store.Update(func(b *board.Board) error {
+		b.Agents["w1"] = &board.Agent{Name: "w1", Profile: "cat1", Status: "working", TokenBudget: 5_000_000, Created: now}
+		return nil
+	})
+	// Light (500k) fits: 5M + 500k <= 6M -> stays on cat1.
+	if p, note := f.SteerProfileFor("cat1", []string{"cat2"}, "light", 0); p != "cat1" || note != "" {
+		t.Errorf("light steer = %q %q, want cat1", p, note)
+	}
+	// Standard (2M) exceeds 6M: 5M + 2M > 6M -> steers to cat2.
+	if p, note := f.SteerProfileFor("cat1", []string{"cat2"}, "standard", 0); p != "cat2" || !strings.Contains(note, "5.0M+2.0M/6.0M tok budget") {
+		t.Errorf("standard steer = %q %q, want cat2", p, note)
 	}
 }
 
@@ -130,7 +178,7 @@ func TestTellLimitsOnce(t *testing.T) {
 	if why, held := f.AccountHeld("cat2"); !held || why != "account acct-b: limited until "+until.Format("15:04") {
 		t.Errorf("held %q %v", why, held)
 	}
-	if l := f.AccountLines(); len(l) != 2 || !strings.Contains(l[1], "account acct-b: 0 agents, limited until") {
+	if l := f.AccountLines(); len(l) != 2 || !strings.Contains(l[1], "account acct-b: 0 active, limited until") {
 		t.Errorf("lines %q", l)
 	}
 }

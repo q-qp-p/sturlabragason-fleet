@@ -4,10 +4,10 @@ package routes
 // a nil pointer or slice is unset; Fill leaves what is set alone, so explicit
 // arguments win over the route.
 type Spawn struct {
-	Dir, Profile, Effort, Model, Check string
-	Worktree, Interactive              *bool
-	May                                []string
-	Prompt                             string
+	Dir, Profile, Effort, Model, TokenBudget, Check string
+	Worktree, Interactive                           *bool
+	May                                             []string
+	Prompt                                          string
 	// Fallback is the route's fallback profiles, set only when the route
 	// chose the profile: an explicit profile is never steered (ADR-218).
 	Fallback []string
@@ -29,6 +29,7 @@ func (r Route) Fill(s *Spawn) {
 	fill(&s.Profile, r.Profile)
 	fill(&s.Effort, r.Effort)
 	fill(&s.Model, r.Model)
+	fill(&s.TokenBudget, r.TokenBudget)
 	fill(&s.Check, r.Check)
 	flag := func(p **bool, v string) {
 		if *p == nil && v != "" {

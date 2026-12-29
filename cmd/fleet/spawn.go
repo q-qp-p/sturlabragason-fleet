@@ -9,6 +9,7 @@ import (
 
 	"github.com/sturlabragason/fleet/internal/board"
 	"github.com/sturlabragason/fleet/internal/fleet"
+	"github.com/sturlabragason/fleet/internal/spend"
 	"github.com/sturlabragason/fleet/internal/status"
 	"github.com/sturlabragason/fleet/internal/supervisor"
 )
@@ -28,6 +29,7 @@ func cmdSpawn(f *fleet.Fleet, args []string) error {
 	driver := fs.String("driver", "", "tmux or acp: how fleet runs the agent (default: driver in config.toml, else tmux)")
 	model := fs.String("model", "", "model the agent runs: any id the profile's tool offers (fleet models <profile>; default: the profile's)")
 	mode := fs.String("mode", "", "starting mode the profile knows, e.g. autopilot or interactive (default: mode in config.toml, else the profile's default_mode)")
+	tokenBudget := fs.String("token-budget", "", "per-agent token budget, e.g. 500k, 2M, 5M (ADR-363; default: route or account/effort default)")
 	owner := fs.String("admiral", "", "admiral that owns the agent and gets its reports (default main)")
 	first := fs.Bool("first", false, "if it has to queue, queue it at the top (--position top)")
 	position := fs.String("position", "", "its place if it has to queue: "+fleet.QueuePlaces)
@@ -44,6 +46,13 @@ func cmdSpawn(f *fleet.Fleet, args []string) error {
 	o.Driver = *driver
 	o.Model = *model
 	o.Mode = *mode
+	if *tokenBudget != "" {
+		tb, err := spend.ParseTokens(*tokenBudget)
+		if err != nil {
+			return fmt.Errorf("--token-budget: %w", err)
+		}
+		o.TokenBudget = tb
+	}
 	o.Place = *position
 	if *first && o.Place == "" {
 		o.Place = "top"

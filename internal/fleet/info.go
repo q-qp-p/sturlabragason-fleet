@@ -12,6 +12,7 @@ import (
 
 	"github.com/sturlabragason/fleet/internal/acphost"
 	"github.com/sturlabragason/fleet/internal/board"
+	"github.com/sturlabragason/fleet/internal/spend"
 	"github.com/sturlabragason/fleet/internal/status"
 	"github.com/sturlabragason/fleet/internal/supervisor"
 	"github.com/sturlabragason/fleet/internal/tools"
@@ -251,8 +252,17 @@ func (f *Fleet) Info(name string) (string, error) {
 		}
 	}
 	kv("context", ctx)
+	var spent int64
 	if s, ok := f.SpendOf(a); ok {
 		kv("spend", s.Long())
+		spent = s.Total()
+	}
+	if a.TokenBudget > 0 {
+		if spent <= a.TokenBudget {
+			kv("token budget", fmt.Sprintf("%s / %s tokens (%s left)", spend.Tokens(spent), spend.Tokens(a.TokenBudget), spend.Tokens(a.TokenBudget-spent)))
+		} else {
+			kv("token budget", fmt.Sprintf("%s / %s tokens (over by %s)", spend.Tokens(spent), spend.Tokens(a.TokenBudget), spend.Tokens(spent-a.TokenBudget)))
+		}
 	}
 	kv("mode", f.modeInfo(name, a))
 	sess, q := queueInfo(name)

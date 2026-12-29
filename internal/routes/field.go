@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/sturlabragason/fleet/internal/conf"
+	"github.com/sturlabragason/fleet/internal/spend"
 )
 
 func (r *Route) set(k string, v conf.Value) error {
@@ -49,6 +50,13 @@ func (r *Route) set(k string, v conf.Value) error {
 		r.Effort = s
 	case "model":
 		r.Model = s
+	case "token_budget":
+		if s != "" {
+			if _, err := spend.ParseTokens(s); err != nil {
+				return fmt.Errorf("token_budget: %w", err)
+			}
+		}
+		r.TokenBudget = s
 	case "worktree", "interactive":
 		if s != "" && s != "true" && s != "false" {
 			return fmt.Errorf("%s %q: want true or false", k, s)
@@ -106,6 +114,8 @@ func (r *Route) value(k string) conf.Value {
 		return r.Effort
 	case "model":
 		return r.Model
+	case "token_budget":
+		return r.TokenBudget
 	case "worktree":
 		return r.Worktree
 	case "skill":

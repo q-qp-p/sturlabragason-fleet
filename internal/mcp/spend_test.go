@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/sturlabragason/fleet/internal/fleet"
+	"github.com/sturlabragason/fleet/internal/spend"
 	"github.com/sturlabragason/fleet/internal/tmux"
 	"github.com/sturlabragason/fleet/internal/wall"
 )
@@ -56,5 +57,24 @@ patterns = "copilot"
 	}
 	if !strings.Contains(st, "not attributable") {
 		t.Errorf("summariser note missing: %q", st)
+	}
+}
+
+func TestSpendCellBudget(t *testing.T) {
+	tests := []struct {
+		name   string
+		x      spend.Spend
+		budget int64
+		want   string
+	}{
+		{"no budget keeps Short", spend.Spend{Calls: 2, Input: 500_000}, 0, "500k tok"},
+		{"token budget shown", spend.Spend{Calls: 2, Input: 500_000}, 2_000_000, "500k/2.0M tok"},
+		{"aic with token budget", spend.Spend{Calls: 3, Input: 61_000, AIC: 12.8, HasAIC: true}, 2_000_000, "12.8 AIC · 61k/2.0M"},
+		{"compactions preserved", spend.Spend{Calls: 4, Input: 1_200_000, Compactions: 2}, 2_000_000, "1.2M/2.0M tok ⟲2"},
+	}
+	for _, tc := range tests {
+		if got := spendCell(tc.x, tc.budget); got != tc.want {
+			t.Errorf("%s: spendCell = %q, want %q", tc.name, got, tc.want)
+		}
 	}
 }

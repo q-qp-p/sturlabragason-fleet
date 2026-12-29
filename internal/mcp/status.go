@@ -85,8 +85,10 @@ func (s *Server) statusRow(a *board.Agent, r statusRows, total *spend.Spend) []s
 	}
 	sp := ""
 	if x, ok := s.F.SpendOf(a); ok {
-		sp = x.Short()
+		sp = spendCell(x, a.TokenBudget)
 		total.Add(x)
+	} else if a.TokenBudget > 0 {
+		sp = "0/" + spend.Tokens(a.TokenBudget) + " tok"
 	}
 	st := statusWord(a)
 	if n := r.spawnQ[a.Name]; n > 0 {
@@ -112,6 +114,23 @@ func (s *Server) statusRow(a *board.Agent, r statusRows, total *spend.Spend) []s
 	}
 	return []string{a.Name, r.teams[a.Name].Team, squadCell(s.F, a), a.Profile, a.DriverName(), st, r.bars[a.Name].String(), sub, w,
 		time.Since(a.StatusSince).Round(time.Second).String(), sp, wf, reportCell(a)}
+}
+
+// spendCell formats one agent's spend column: its spend alone when no token
+// budget is set, or spend against its token budget (ADR-363) without adding
+// another table column.
+func spendCell(x spend.Spend, budget int64) string {
+	if budget <= 0 {
+		return x.Short()
+	}
+	if x.HasAIC {
+		return fmt.Sprintf("%s · %s/%s", x.Short(), spend.Tokens(x.Total()), spend.Tokens(budget))
+	}
+	out := fmt.Sprintf("%s/%s tok", spend.Tokens(x.Total()), spend.Tokens(budget))
+	if x.Compactions > 0 {
+		out += fmt.Sprintf(" ⟲%d", x.Compactions)
+	}
+	return out
 }
 
 // needsAdmiral marks the fleet_status rows a limit never cuts: an agent

@@ -48,6 +48,11 @@ type SpawnOpts struct {
 	// Place is where the agent goes in the spawn queue if it queues
 	// (QueuePlaces, ADR-269); "" is the end, first come first served.
 	Place string
+	// TokenBudget is the agent's token budget (ADR-363): total billed tokens
+	// allocated to this agent for account-level budget tracking. 0 uses the
+	// account's agent_budget or effort default when the account configures a
+	// token budget.
+	TokenBudget int64
 }
 
 // Spawn starts an agent in its own hidden window, with the config file's
@@ -100,7 +105,8 @@ func (f *Fleet) SpawnWith(o SpawnOpts, name, profile, dir, prompt string) (*boar
 	if o.Role.Leader {
 		f.MakeLeader(name)
 	}
-	a, err := f.enqueue(name, profile, dir, prompt, wt, card, o.Role, o.Effort, driver, o.Model, o.Mode)
+	o.TokenBudget = f.resolveTokenBudget(profile, o.Effort, o.TokenBudget)
+	a, err := f.enqueue(name, profile, dir, prompt, wt, card, o.Role, o.Effort, driver, o.Model, o.Mode, o.TokenBudget)
 	if errors.Is(err, errBurnNoQueue) {
 		f.burnRefused(name, profile, err)
 	}
@@ -108,7 +114,7 @@ func (f *Fleet) SpawnWith(o SpawnOpts, name, profile, dir, prompt string) (*boar
 		// The busy count and the launch are not one critical section, so two
 		// concurrent spawns can both see the last free slot: the cap is
 		// best-effort and may be exceeded by one per racing spawn.
-		a, err = f.launch(name, profile, dir, prompt, false, wt, card, o.Role, o.Effort, driver, o.Model, o.Mode)
+		a, err = f.launch(name, profile, dir, prompt, false, wt, card, o.Role, o.Effort, driver, o.Model, o.Mode, o.TokenBudget)
 	}
 	if a != nil && err == nil && o.Place != "" && a.Status == string(status.Queued) {
 		f.placeQueued(a, o.Place)

@@ -91,7 +91,7 @@ func hasPending(b *board.Board, g *capacity.Gate, sl slots, errand bool) bool {
 		if !pending(a.Status) || sl.lane(a) != errand {
 			continue
 		}
-		if _, held := g.Held(a.Profile); a.Status == string(status.Queued) && held {
+		if _, held := g.HeldFor(a.Profile, a.TokenBudget); a.Status == string(status.Queued) && held {
 			continue
 		}
 		return true
@@ -125,11 +125,11 @@ func QueueOrder(as []*board.Agent) []*board.Agent {
 // worktree choice the spawn asked for, whatever config.toml says by then;
 // card is kept for the same reason (ADR-43), and so is the effort level
 // (ADR-57) and the model the spawn named (ADR-100).
-func (f *Fleet) enqueue(name, profile, dir, prompt string, wantWT bool, card *board.Card, role Role, effort, driver, model, mode string) (*board.Agent, error) {
+func (f *Fleet) enqueue(name, profile, dir, prompt string, wantWT bool, card *board.Card, role Role, effort, driver, model, mode string, tokenBudget int64) (*board.Agent, error) {
 	return f.enqueueWith(profile, func(now time.Time, note string) *board.Agent {
 		a := &board.Agent{Name: name, Profile: profile, Patterns: f.Profiles[profile].Patterns, Dir: dir, Goal: prompt,
 			Status: string(status.Queued), Created: now, StatusSince: now, NoWorktree: !wantWT, LastLine: note, Card: card,
-			Leader: role.Leader, LeadBy: role.LeadBy, Interactive: role.Interactive, Errand: role.Errand, Effort: effort, Driver: boardDriver(driver), Model: model, Mode: mode}
+			Leader: role.Leader, LeadBy: role.LeadBy, Interactive: role.Interactive, Errand: role.Errand, Effort: effort, Driver: boardDriver(driver), Model: model, Mode: mode, TokenBudget: tokenBudget}
 		a.SetOwner(role.Admiral)
 		return a
 	})
@@ -139,7 +139,8 @@ func (f *Fleet) enqueue(name, profile, dir, prompt string, wantWT bool, card *bo
 // profile.
 func (f *Fleet) enqueueWith(profile string, build func(now time.Time, note string) *board.Agent) (*board.Agent, error) {
 	sl := f.slots()
-	errand := sl.lane(build(time.Time{}, "")) // build only makes the entry, so a probe tells its lane
+	probe := build(time.Time{}, "") // build only makes the entry, so a probe tells its lane and token budget
+	errand := sl.lane(probe)
 	limit := sl.limit(errand)
 	low, free, mem := f.LowMemory()
 	off, since := f.Offline()
@@ -159,7 +160,7 @@ func (f *Fleet) enqueueWith(profile string, build func(now time.Time, note strin
 	err := f.Store.Update(func(b *board.Board) error {
 		now := time.Now()
 		gate.Count(b.Agents)
-		why, held := gate.Held(profile)
+		why, held := gate.HeldFor(profile, probe.TokenBudget)
 		if held && note == "" {
 			note = why
 		}
@@ -225,7 +226,7 @@ func (f *Fleet) claimQueued(b *board.Board, now time.Time, low bool, sl slots, g
 		if err := burnWindowRefusal(q.Name, q.Card, now); err != nil {
 			continue // never started late; the watchdog closes it
 		}
-		if why, held := g.Held(q.Profile); held {
+		if why, held := g.HeldFor(q.Profile, q.TokenBudget); held {
 			q.LastLine = why
 			continue
 		}
@@ -249,7 +250,7 @@ func (f *Fleet) claimQueued(b *board.Board, now time.Time, low bool, sl slots, g
 // poll never waits on tmux or the tool's ready check.
 func (f *Fleet) startQueued(a *board.Agent) {
 	start := func() error {
-		_, err := f.launch(a.Name, a.Profile, a.Dir, a.Goal, true, !a.NoWorktree, a.Card, Role{Leader: a.Leader, LeadBy: a.LeadBy, Interactive: a.Interactive, Admiral: a.Admiral, Errand: a.Errand}, a.Effort, queuedDriver(a), a.Model, a.Mode)
+		_, err := f.launch(a.Name, a.Profile, a.Dir, a.Goal, true, !a.NoWorktree, a.Card, Role{Leader: a.Leader, LeadBy: a.LeadBy, Interactive: a.Interactive, Admiral: a.Admiral, Errand: a.Errand}, a.Effort, queuedDriver(a), a.Model, a.Mode, a.TokenBudget)
 		return err
 	}
 	if a.SessionID != "" { // a queued resume (ADR-95)

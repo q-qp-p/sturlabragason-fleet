@@ -64,32 +64,48 @@ func TestHeld(t *testing.T) {
 	}
 	cfg := map[string]prefs.Account{
 		"claude-personal": {MaxAgents: 2},
-		"claude-sb":       {Reserve: 25, UsageBar: "anthropic@sb"},
+		"claude-sb":       {TokenBudget: 6_000_000, Reserve: 25, UsageBar: "anthropic@sb"},
 	}
-	ag := func(p, st string) *board.Agent { return &board.Agent{Profile: p, Status: st} }
+	ag := func(p, st string, budget int64) *board.Agent {
+		return &board.Agent{Profile: p, Status: st, TokenBudget: budget, Created: now}
+	}
 	tests := []struct {
-		name   string
-		agents map[string]*board.Agent
-		st     State
-		prof   string
-		want   string // "" = admitted
+		name     string
+		agents   map[string]*board.Agent
+		spent    map[string]int64
+		st       State
+		prof     string
+		incoming int64
+		want     string // "" = admitted
 	}{
-		{"under max", map[string]*board.Agent{"a": ag("cp", "working"), "q": ag("cp", "queued")}, State{}, "cp", ""},
-		{"at max", map[string]*board.Agent{"a": ag("cp", "working"), "b": ag("cp", "idle"), "p": ag("cp", "parked")}, State{}, "cp", "account claude-personal: 2/2 agents (max_agents)"},
-		{"limited from board", map[string]*board.Agent{"a": {Profile: "cop", Status: "limited", LimitUntil: now.Add(time.Hour)}}, State{}, "cop", "account cop: limited until 21:00"},
-		{"limited from state", nil, State{Limited: map[string]Episode{"claude-sb": {Until: now.Add(2 * time.Hour)}}}, "csb", "account claude-sb: limited until 22:00"},
-		{"limit over", nil, State{Limited: map[string]Episode{"claude-sb": {Until: now.Add(-time.Minute)}}}, "csb", ""},
-		{"in reserve", nil, State{Usage: map[string]Reading{"claude-sb": {Used: 80, At: now}}}, "csb", "account claude-sb: 80% of 5h used, reserve 25%"},
-		{"under reserve", nil, State{Usage: map[string]Reading{"claude-sb": {Used: 70, At: now}}}, "csb", ""},
-		{"stale reading", nil, State{Usage: map[string]Reading{"claude-sb": {Used: 99, At: now.Add(-time.Hour)}}}, "csb", ""},
-		{"other account free", map[string]*board.Agent{"a": ag("cp", "working"), "b": ag("cp", "idle")}, State{}, "csb", ""},
+		{"under budget", map[string]*board.Agent{"a": ag("cp", "working", 0), "q": ag("cp", "queued", 0)}, nil, State{}, "cp", 2_000_000, ""},
+		{"idle never blocks legacy max_agents", map[string]*board.Agent{"a": ag("cp", "idle", 0), "b": ag("cp", "idle", 0), "c": ag("cp", "waiting", 0)}, nil, State{}, "cp", 2_000_000, ""},
+		{"pro keeps full concurrency under legacy max_agents", map[string]*board.Agent{"a": {Profile: "cp", Status: "working", Effort: "pro", TokenBudget: 5_000_000, Created: now}}, nil, State{}, "cp", 5_000_000, ""},
+		{"active fills legacy max_agents cap", map[string]*board.Agent{"a": ag("cp", "working", 0), "b": ag("cp", "working", 0), "p": ag("cp", "parked", 0)}, nil, State{}, "cp", 2_000_000, "account claude-personal: 2/2 active (max_agents deprecated)"},
+		{"light fits alongside active standard", map[string]*board.Agent{"a": ag("csb", "working", 5_000_000)}, nil, State{}, "csb", 500_000, ""},
+		{"pro waits when remaining budget is too small", map[string]*board.Agent{"a": ag("csb", "working", 4_000_000)}, nil, State{}, "csb", 5_000_000, "account claude-sb: 4.0M+5.0M/6.0M tok budget (1 active)"},
+		{"spend reduces remaining reservation", map[string]*board.Agent{"a": ag("csb", "working", 5_000_000)}, map[string]int64{"a": 3_000_000}, State{}, "csb", 2_000_000, ""},
+		{"empty account never deadlocks on big incoming", nil, nil, State{}, "csb", 10_000_000, ""},
+		{"limited from board", map[string]*board.Agent{"a": {Profile: "cop", Status: "limited", LimitUntil: now.Add(time.Hour)}}, nil, State{}, "cop", 0, "account cop: limited until 21:00"},
+		{"limited from state", nil, nil, State{Limited: map[string]Episode{"claude-sb": {Until: now.Add(2 * time.Hour)}}}, "csb", 0, "account claude-sb: limited until 22:00"},
+		{"limit over", nil, nil, State{Limited: map[string]Episode{"claude-sb": {Until: now.Add(-time.Minute)}}}, "csb", 0, ""},
+		{"in reserve", nil, nil, State{Usage: map[string]Reading{"claude-sb": {Used: 80, At: now}}}, "csb", 0, "account claude-sb: 80% of 5h used, reserve 25%"},
+		{"under reserve", nil, nil, State{Usage: map[string]Reading{"claude-sb": {Used: 70, At: now}}}, "csb", 0, ""},
+		{"stale reading", nil, nil, State{Usage: map[string]Reading{"claude-sb": {Used: 99, At: now.Add(-time.Hour)}}}, "csb", 0, ""},
+		{"other account free", map[string]*board.Agent{"a": ag("cp", "working", 0), "b": ag("cp", "working", 0)}, nil, State{}, "csb", 2_000_000, ""},
 	}
 	for _, tc := range tests {
 		g := New(now, cfg, profiles, tc.st)
+		if tc.spent != nil {
+			g.SetSpend(func(a *board.Agent) int64 { return tc.spent[a.Name] })
+			for name, a := range tc.agents {
+				a.Name = name
+			}
+		}
 		g.Count(tc.agents)
-		got, held := g.Held(tc.prof)
+		got, held := g.HeldFor(tc.prof, tc.incoming)
 		if held != (tc.want != "") || got != tc.want {
-			t.Errorf("%s: Held = %q %v, want %q", tc.name, got, held, tc.want)
+			t.Errorf("%s: HeldFor = %q %v, want %q", tc.name, got, held, tc.want)
 		}
 	}
 }
@@ -106,7 +122,7 @@ func TestLinesAndState(t *testing.T) {
 	g := New(now, map[string]prefs.Account{"claude-personal": {MaxAgents: 2}}, nil, Load(home))
 	g.Count(map[string]*board.Agent{"a": {Profile: "claude-personal", Status: "idle"}})
 	got := strings.Join(g.Lines(), "\n")
-	want := "account claude-personal: 1/2 agents\naccount claude-sb: 0 agents, limited until 21:00"
+	want := "account claude-personal: 0/2 active (max_agents deprecated)\naccount claude-sb: 0 active, limited until 21:00"
 	if got != want {
 		t.Fatalf("Lines:\n%s\nwant:\n%s", got, want)
 	}

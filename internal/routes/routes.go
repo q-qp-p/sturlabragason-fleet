@@ -34,6 +34,7 @@ type Route struct {
 	Profile     string
 	Effort      string
 	Model       string
+	TokenBudget string
 	Worktree    string // "", "true" or "false"
 	Skill       string
 	May         []string
@@ -59,7 +60,7 @@ type Route struct {
 }
 
 // Fields are the keys fleet_route set accepts, in file order.
-var Fields = []string{"description", "triggers", "dir", "profile", "effort", "model", "worktree", "skill", "may", "interactive", "check", "preflight", "fallback", "prompt", "learned_from"}
+var Fields = []string{"description", "triggers", "dir", "profile", "effort", "model", "token_budget", "worktree", "skill", "may", "interactive", "check", "preflight", "fallback", "prompt", "learned_from"}
 
 // keyOrder is every field fleet writes, in file order.
 var keyOrder = append(append([]string{}, Fields...), "schedule", "updated")

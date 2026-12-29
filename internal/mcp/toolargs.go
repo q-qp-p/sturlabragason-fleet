@@ -67,6 +67,9 @@ type args struct {
 	// Mode is fleet_spawn's starting mode ("autopilot"); "" is the
 	// config's, else the profile's default_mode.
 	Mode string
+	// TokenBudget is fleet_spawn's per-agent token budget (ADR-363), e.g.
+	// "2M" or 2000000.
+	TokenBudget tokenArg `json:"token_budget"`
 	// Driver is fleet_spawn's and fleet_squad_spawn's driver, tmux or acp
 	// (ADR-74); "" is the config's.
 	Driver string
@@ -136,5 +139,30 @@ func (s *summaryArg) UnmarshalJSON(b []byte) error {
 	case "true", "yes", "1":
 		s.Flag = true
 	}
+	return nil
+}
+
+// tokenArg accepts either a JSON string ("2M", "500k") or a JSON number
+// (2000000) for token_budget arguments.
+type tokenArg string
+
+func (t *tokenArg) UnmarshalJSON(b []byte) error {
+	s := strings.TrimSpace(string(b))
+	if s == "null" || s == "" {
+		return nil
+	}
+	if s[0] == '"' {
+		var str string
+		if err := json.Unmarshal(b, &str); err != nil {
+			return err
+		}
+		*t = tokenArg(str)
+		return nil
+	}
+	var n json.Number
+	if err := json.Unmarshal(b, &n); err != nil {
+		return err
+	}
+	*t = tokenArg(n.String())
 	return nil
 }

@@ -9,6 +9,7 @@ import (
 	"github.com/sturlabragason/fleet/internal/board"
 	"github.com/sturlabragason/fleet/internal/fleet"
 	"github.com/sturlabragason/fleet/internal/routes"
+	"github.com/sturlabragason/fleet/internal/spend"
 )
 
 // spawnRoute is fleet spawn --route NAME: args are <name> ["task"], and the
@@ -26,7 +27,11 @@ func spawnRoute(ctx context.Context, f *fleet.Fleet, route string, args []string
 	if o.Card != nil {
 		c = *o.Card
 	}
-	sp := routes.Spawn{Effort: o.Effort, Model: o.Model, Check: c.Check, Worktree: o.Worktree,
+	tbStr := ""
+	if o.TokenBudget > 0 {
+		tbStr = spend.Tokens(o.TokenBudget)
+	}
+	sp := routes.Spawn{Effort: o.Effort, Model: o.Model, TokenBudget: tbStr, Check: c.Check, Worktree: o.Worktree,
 		Interactive: interactive, Prompt: strings.Join(args[1:], " ")}
 	r.Fill(&sp)
 	if sp.Profile == "" || sp.Dir == "" {
@@ -35,7 +40,14 @@ func spawnRoute(ctx context.Context, f *fleet.Fleet, route string, args []string
 	if err := r.CheckPreflight(ctx, sp.Dir); err != nil {
 		return "", "", "", "", err
 	}
-	if p, note := f.SteerProfile(sp.Profile, sp.Fallback); note != "" {
+	if o.TokenBudget == 0 && sp.TokenBudget != "" {
+		tb, err := spend.ParseTokens(sp.TokenBudget)
+		if err != nil {
+			return "", "", "", "", fmt.Errorf("route %s token_budget: %w", route, err)
+		}
+		o.TokenBudget = tb
+	}
+	if p, note := f.SteerProfileFor(sp.Profile, sp.Fallback, sp.Effort, o.TokenBudget); note != "" {
 		sp.Profile = p
 		fmt.Fprintln(os.Stderr, strings.TrimPrefix(note, " — "))
 	}

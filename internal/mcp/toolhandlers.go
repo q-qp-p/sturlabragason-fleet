@@ -13,6 +13,7 @@ import (
 	"github.com/sturlabragason/fleet/internal/logx"
 	"github.com/sturlabragason/fleet/internal/sessions"
 	"github.com/sturlabragason/fleet/internal/sidepane"
+	"github.com/sturlabragason/fleet/internal/spend"
 	"github.com/sturlabragason/fleet/internal/status"
 	"github.com/sturlabragason/fleet/internal/supervisor"
 	"github.com/sturlabragason/fleet/internal/todo"
@@ -70,12 +71,16 @@ func (s *Server) spawnCall(_ string, a args, raw json.RawMessage) (string, error
 			return "", err
 		}
 	}
+	tokenBudget, err := spend.ParseTokens(string(a.TokenBudget))
+	if err != nil {
+		return "", fmt.Errorf("token_budget: %w", err)
+	}
 	prof, steered, err := s.spawnProfile(a.Profile, a.Dir, "fleet_profiles")
 	if err != nil {
 		return "", err
 	}
 	via += steered
-	ag, err := s.F.SpawnWith(fleet.SpawnOpts{Worktree: a.Worktree, Card: a.card(), Role: fleet.Role{Leader: a.Leader, Interactive: a.Interactive, Admiral: s.Me()}, Effort: a.Effort, Driver: a.Driver, Model: a.Model, Mode: a.Mode, Place: a.Position}, a.Name, prof, a.Dir, a.Prompt)
+	ag, err := s.F.SpawnWith(fleet.SpawnOpts{Worktree: a.Worktree, Card: a.card(), Role: fleet.Role{Leader: a.Leader, Interactive: a.Interactive, Admiral: s.Me()}, Effort: a.Effort, Driver: a.Driver, Model: a.Model, Mode: a.Mode, Place: a.Position, TokenBudget: tokenBudget}, a.Name, prof, a.Dir, a.Prompt)
 	if err != nil {
 		return "", err
 	}
